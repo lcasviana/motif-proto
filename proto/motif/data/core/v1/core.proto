@@ -203,15 +203,18 @@ message ThumbnailRepresentation {
   // Metadata for a thumbnail that was automatically generated. If present,
   // the thumbnail was generated automatically. If a user manually sets the thumbnail,
   // this field will not be present/will be removed.
-  optional GeneratedThumbnail generated = 2;
+  GeneratedThumbnail generated = 2;
 
   message GeneratedThumbnail {
     // The time the thumbnail was generated. This can be used to
     // determine if thumbnail generation should be run again.
-    google.protobuf.Timestamp generated_at = 1;
+    google.protobuf.Timestamp generated_at = 1 [(buf.validate.field).required = true];
+    // The model ID reflected in the thumbnail. This can be used to
+    // determine if thumbnail generation should be run again.
+    bytes model_id = 2 [(buf.validate.field).bytes.len = 16];
     // The model version reflected in the thumbnail. This can be used to
     // determine if thumbnail generation should be run again.
-    int32 model_version = 2;
+    int32 model_version = 3 [(buf.validate.field).required = true];
   }
 }
 
