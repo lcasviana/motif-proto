@@ -70,8 +70,8 @@ message AnalyticalAssetConfiguration {
 
   // A scalar expression over the evaluation scope. Mirrors the
   // `literal`/`parameter`/`binary_op`/`neg` leaves of
-  // `motif.data.temporary.v1.ParametricExpression` and adds the two scalars
-  // only geometry can produce.
+  // `motif.data.temporary.v1.ParametricExpression`, adds the two scalars only
+  // geometry can produce, and adds trigonometric functions. Angles are radians.
   message Expr {
     // The expression node.
     oneof node {
@@ -87,7 +87,62 @@ message AnalyticalAssetConfiguration {
       CurveLengthExpr curve_length = 5;
       // Euclidean distance between two points, in meters.
       DistanceExpr distance = 6;
+      // Sine, cosine, tangent, or their inverses, or a hyperbolic
+      // function, of one operand.
+      TrigExpr trig = 7;
+      // Two-argument arctangent, `atan2(y, x)`, in radians.
+      Atan2Expr atan2 = 8;
     }
+  }
+
+  // Which one-argument trigonometric or hyperbolic function `TrigExpr` applies.
+  // Trigonometric angles are radians. Hyperbolic functions take a real argument.
+  enum TrigFn {
+    // Unspecified function.
+    TRIG_FN_UNSPECIFIED = 0;
+    // Sine.
+    TRIG_FN_SIN = 1;
+    // Cosine.
+    TRIG_FN_COS = 2;
+    // Tangent.
+    TRIG_FN_TAN = 3;
+    // Arcsine. The operand is a ratio in `[-1, 1]`.
+    TRIG_FN_ASIN = 4;
+    // Arccosine. The operand is a ratio in `[-1, 1]`.
+    TRIG_FN_ACOS = 5;
+    // Arctangent.
+    TRIG_FN_ATAN = 6;
+    // Hyperbolic sine.
+    TRIG_FN_SINH = 7;
+    // Hyperbolic cosine.
+    TRIG_FN_COSH = 8;
+    // Hyperbolic tangent.
+    TRIG_FN_TANH = 9;
+    // Inverse hyperbolic sine.
+    TRIG_FN_ASINH = 10;
+    // Inverse hyperbolic cosine. The operand is a ratio in `[1, +∞)`.
+    TRIG_FN_ACOSH = 11;
+    // Inverse hyperbolic tangent. The operand is a ratio in `(-1, 1)`.
+    TRIG_FN_ATANH = 12;
+  }
+
+  // One trigonometric or hyperbolic function of `operand`. A non-finite result
+  // (for example arcsine of a value outside `[-1, 1]`, or `atanh` of a value
+  // outside `(-1, 1)`) fails evaluation.
+  message TrigExpr {
+    // The function applied to `operand`.
+    TrigFn kind = 1;
+    // The operand. Radians for `sin`, `cos`, and `tan`; a real number for the
+    // hyperbolic functions.
+    Expr operand = 2;
+  }
+
+  // `atan2(y, x)` in radians. The quadrant follows the signs of both operands.
+  message Atan2Expr {
+    // The y operand.
+    Expr y = 1;
+    // The x operand.
+    Expr x = 2;
   }
 
   // A binary arithmetic operation applied to two sub-expressions.
