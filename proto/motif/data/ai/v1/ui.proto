@@ -23,7 +23,7 @@ import "motif/extension/v1/reference.proto";
 // human-authored one carries this same component. `AgentSkill` keeps its prefix
 // because a skill has no meaning outside an agent.
 //
-// A canonical UI is stored as an entity in a dedicated, `Hidden`-marked library
+// A project-shared canonical UI is stored in the project's artifact library
 // model (the same pattern as `AgentSkill`), conventionally composed with:
 //   - `AssignedName` — the UI's display name,
 //   - `Representation` — the UI body in the declared body format, not the raw
@@ -31,12 +31,19 @@ import "motif/extension/v1/reference.proto";
 // Readers should tolerate the absence of either. Editing a UI uploads a new
 // representation and updates the pointer; existing revisions stay readable, and
 // model-local instances remain pinned to the revision they reference.
+// A revision is addressed by the owning model, entity, and model version;
+// there is no separate UI revision counter or generation identifier.
+// Interactive UIs may also carry UiState. Source-model associations live on
+// separate entities carrying Member and UiSource, not on the source models.
 //
 // The runtime declares how the body is validated and rendered. Saved bodies must
 // be self-contained: no conversation secrets, credentials, transient run
 // identifiers, or references to other Motif assets.
 message Ui {
   option (motif.extension.v1.message).component = 151;
+
+  reserved 4;
+  reserved "composition";
 
   // How the UI body in `Representation` is validated and rendered.
   UiRuntime runtime = 1 [
@@ -51,10 +58,6 @@ message Ui {
   // What the UI shows and when it is useful, in one or two sentences. Shown in
   // UI catalogs; not parsed from the body.
   string description = 3 [(buf.validate.field).string.max_len = 1024];
-
-  // How the body assembles surfaces. Unspecified is reserved for legacy UIs;
-  // readers must validate their bodies rather than infer composition from links.
-  UiComposition composition = 4 [(buf.validate.field).enum.defined_only = true];
 
   // An extensible, normalized purpose, such as report, dashboard, or tool.
   // Purpose does not grant capabilities or declare workflow ownership.
@@ -83,44 +86,45 @@ enum UiRuntime {
   UI_RUNTIME_IFRAME_HTML = 2;
 }
 
-// The structural contract of a persisted UI, independent of its purpose.
-enum UiComposition {
-  // Legacy composition requiring body validation.
-  UI_COMPOSITION_UNSPECIFIED = 0;
-  // One reusable surface.
-  UI_COMPOSITION_SINGLE_SURFACE = 1;
-  // A workflow's role-specific surfaces.
-  UI_COMPOSITION_WORKFLOW_BUNDLE = 2;
-}
-
 // The versioned envelope stored in the UI's representation.
 enum UiBodyFormat {
+  reserved 2;
+  reserved "UI_BODY_FORMAT_WORKFLOW_BUNDLE";
+
   // Legacy format requiring body validation.
   UI_BODY_FORMAT_UNSPECIFIED = 0;
   // A replayable A2UI message array.
   UI_BODY_FORMAT_A2UI_SNAPSHOT = 1;
-  // A motif.workflow-ui role bundle.
-  UI_BODY_FORMAT_WORKFLOW_BUNDLE = 2;
   // A motif.report envelope containing an HTML presentation.
   UI_BODY_FORMAT_HTML_REPORT = 3;
 }
 
-// Shared interactive state on a canonical Ui entity. The representation binding
-// must match the entity's current Representation before state can be used.
-// Replacing a definition atomically installs a new generation, binding, and
-// initial state, even when the new body has identical bytes. State-only writes
-// preserve the generation and binding.
+// Optional shared interactive state on a canonical Ui entity. A stateless UI
+// omits this component. User-local drafts and workflow-run inputs do not belong
+// here. The representation binding must match the entity's current
+// Representation before state can be used.
+//
+// A binding identifies the body, not a replacement event: identical bodies or
+// a reverted definition can reuse it. Writers retain the model version their
+// edits were based on and use changeset concurrency checks. Before advancing
+// that version for an already-open UI, hosts must check intervening definition
+// changes in model history rather than comparing only representation IDs.
+// Replacing a definition atomically resets, migrates, or removes its state;
+// state-only writes preserve the binding and do not rewrite the definition.
 message UiState {
-  option (motif.extension.v1.message).component = 244;
+  option (motif.extension.v1.message).component = 269;
 
-  // Unique identity of the definition replacement that initialized this state.
-  string definition_generation = 1 [(buf.validate.field).string.uuid = true];
+  reserved 1;
+  reserved "definition_generation";
 
   // The definition representation this state belongs to.
   motif.extension.v1.RepresentationReference definition = 2 [(buf.validate.field).required = true];
 
-  // A JSON value. Hosts validate JSON and enforce a 16,384 UTF-16 code-unit
-  // serialized limit; the byte bound permits its largest UTF-8 encoding.
+  // Presentation settings and interaction values, not canonical domain data or
+  // persistent references to model entities. References belong in typed
+  // components so the platform can discover and rewrite them.
+  // Hosts validate JSON and enforce a 16,384 UTF-16 code-unit serialized limit;
+  // the byte bound permits its largest UTF-8 encoding.
   string value_json = 3 [(buf.validate.field).string = {
     min_len: 1
     max_bytes: 49152
@@ -133,7 +137,7 @@ message UiState {
 // The pin records an observed source version, not proof of data extraction at
 // that version. Associations have their own history and may be absent or many.
 message UiSource {
-  option (motif.extension.v1.message).component = 245;
+  option (motif.extension.v1.message).component = 270;
 
   // An authorized, observed version of the source model.
   motif.extension.v1.ModelReference source = 1 [(buf.validate.field).required = true];
