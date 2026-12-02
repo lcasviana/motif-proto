@@ -225,8 +225,9 @@ message ShapeStyleAsset {
     gte: 0
     lte: 1
   }];
-  // The border: a line style asset (LineStyleAsset), or the line properties set
-  // on this style itself. Neither set leaves the border unset.
+  // The border: a line style asset (LineStyleAsset or LineStyleAssetV2), or the
+  // line properties set on this style itself. Neither set leaves the border
+  // unset.
   oneof border {
     // A line style asset whose color, opacity, weight and pattern the border uses.
     StyleAssetReference line_style = 4;
@@ -238,7 +239,8 @@ message ShapeStyleAsset {
 // A reference from one style asset to another (e.g. a line style's color
 // style). Not a component: embedded in the referencing style.
 // The expected style component is determined by the field using this reference;
-// the target entity must carry that component.
+// the target entity must carry that component, in either generation where a V2
+// component supersedes it (see style_asset_v2.proto).
 // By default the recorded model version is not a pin. LineStyleAsset can
 // explicitly opt its color_style into pinning using pin_color_style. Other
 // legacy references are constrained in graphic styles as documented below.
@@ -340,7 +342,8 @@ message FillStyle {
 // contributes no line properties; inherit all of them.
 message LineStyleSource {
   oneof source {
-    // Must reference an entity carrying LineStyleAsset.
+    // Must reference an entity carrying a line style asset: LineStyleAsset or
+    // LineStyleAssetV2.
     PinnedStyleAssetReference style = 1;
     // Line properties owned by the containing style rather than a named asset.
     // Unflagged legacy color_style references stay within the containing model
@@ -350,9 +353,9 @@ message LineStyleSource {
   }
 }
 
-// The appearance of geometry: linework and fill. Not a component: embedded in
-// GraphicStyleAsset for cut and projection appearance. Every property is
-// optional and inherits independently from whatever applies beneath this style.
+// The linework and fill embedded in GraphicStyleAsset and GeometryStyleSource.
+// Every property is optional and inherits independently from whatever applies
+// beneath this style.
 message GeometryStyle {
   // Line properties, set directly or taken from a line style asset. Unset
   // leaves pen, color, opacity, and pattern unset so they inherit.
@@ -374,11 +377,13 @@ message GeometryStyle {
 //
 // This schema defines the asset only; it does not attach it to an entity,
 // category, or view. When a binding applies the asset, resolve each property
-// independently in this order (first set wins): per-(source, view) override
-// (outline Color/LineStyle or CapFillStyle), graphic style, source Color/LineStyle,
-// ViewStyle default, application default. For example, a cut cap uses an explicit
-// CapFillStyle.color before this style's cut fill, then source Color, then
-// ViewStyle.fill_color. Defining an asset alone changes no appearance.
+// independently. Stroke properties first use the ViewGraphicOverrides entry,
+// then the legacy outline-style group's Color or LineStyle for cut strokes.
+// Cut fill first uses CapFillStyle. For each property still unset, use the
+// style from ViewFilterRules, then the model graphic style, source
+// Color/LineStyle, the applicable view defaults (ViewStyle for cut, ModelEdges
+// for projection strokes), and application defaults, in that order.
+// Annotations skip both view defaults.
 // Bindings may select sources by filters; a Color/LineStyle component on a
 // source is a fallback, not by itself an explicit override. An authored override
 // must be represented in the higher-priority override layer to win over a bound
@@ -416,6 +421,55 @@ message GraphicStyleAsset {
   GeometryStyle projection = 3;
 }
 
+// The source of fill and linework for one graphic style channel. Each property
+// the source leaves unset inherits independently through the graphic style
+// cascade. An unset source, including an unknown variant, contributes nothing.
+message GeometryStyleSource {
+  oneof source {
+    // Fill and linework owned by the graphic style. Each can still reference
+    // its own color or line style through GeometryStyle.
+    GeometryStyle properties = 1;
+
+    // An asset carrying ShapeStyleAsset or ShapeStyleAssetV2. Resolve the
+    // Shape's fill color, fill opacity, and border line properties using its
+    // own style composition rules. These are the only Shape properties the
+    // channel uses. A missing asset or an asset of the wrong kind contributes
+    // no properties.
+    //
+    // Apply the pinned resolution policy throughout the Shape's dependencies,
+    // including its fill color and border line and their references.
+    PinnedStyleAssetReference shape_style = 2;
+  }
+}
+
+// A named graphic style with a selectable source for each geometry channel.
+// It has the same role and resolution precedence as GraphicStyleAsset.
+// All references reached from either source use PinnedStyleAssetReference's
+// pinned resolution policy.
+//
+// Readers support GraphicStyleAsset in existing models and history. If both
+// components occur on one asset, GraphicStyleAssetWithChannelSources is
+// authoritative. Writers enable the new component only after readers support
+// it. A writer may keep a style with only custom properties in GraphicStyleAsset.
+// When upgrading a style, write the new component and remove GraphicStyleAsset
+// in the same change on the same entity, preserving every binding to the asset.
+message GraphicStyleAssetWithChannelSources {
+  option (motif.extension.v1.message).component = 260;
+
+  // The lowest reader version that understands every field used by this style.
+  // Writers raise it when using fields or variants introduced by newer readers.
+  // A reader below this version renders the properties it understands read-only.
+  // Version 0 covers the properties and shape_style sources in both channels.
+  uint32 min_reader_version = 1;
+
+  // Cut-plane linework and fill. Unset leaves both unset so they inherit.
+  GeometryStyleSource cut = 2;
+
+  // Projection linework and surface fill, including room plan fill.
+  // Annotations use the line properties. Unset leaves each property unset.
+  GeometryStyleSource projection = 3;
+}
+
 // An ordered filter-to-style binding on a model. Not a component by itself.
 message GraphicStyleBinding {
   // The lowest reader version that understands every field in this binding.
@@ -428,8 +482,9 @@ message GraphicStyleBinding {
   // reference follows edits to that filter and does not name a live selection.
   motif.extension.v1.EntityReference filter = 2 [(buf.validate.field).required = true];
 
-  // One GraphicStyleAsset. An external style is pinned to its model version;
-  // an unset model means the model containing this binding list.
+  // An entity carrying GraphicStyleAsset or GraphicStyleAssetWithChannelSources.
+  // An external style is pinned to its model version. An unset model means the
+  // model containing this binding list.
   PinnedStyleAssetReference style = 3 [(buf.validate.field).required = true];
 }
 
