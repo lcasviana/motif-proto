@@ -21,7 +21,7 @@ import "motif/extension/v1/options.proto";
 // such. Element identity is local to a geometry entry and snapshot; these records
 // do not establish durable identity across regeneration or between placements.
 message GeometryMetadata {
-  option (motif.extension.v1.message).component = 269;
+  option (motif.extension.v1.message).component = 271;
 
   // Required semantic format, independent of the Protobuf schema and mesh-key
   // versions. Format 1 is defined here. Missing, zero or unsupported values
