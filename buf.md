@@ -1,6 +1,7 @@
 # Motif Platform
 
-Protobuf schemas for the Motif platform.
+Protobuf schemas for the Motif platform. Guides and reference for building on
+Motif are at [developers.motif.io](https://developers.motif.io).
 
 ## Overview
 
@@ -9,6 +10,8 @@ Schemas are grouped at a high level into the following packages:
 - **`motif.data.<subpackage>.v1`** — Component types defined by Motif, grouped by subpackage
 - **`motif.events.v1`** - Message types for notification events sent by the Motif platform
 - **`motif.extension.v1`** — Custom protobuf options and types used to extend the Motif platform with new Component types
+- **`motif.operations.<subpackage>.v1`** — Operation declarations, bindings, references, and value formats
+- **`thirdparty.<partner>.data.<domain>.v1`** — Partner-owned component types
 
 ## Usage
 
@@ -31,6 +34,12 @@ Then import the schemas by their module-root-relative path, for example:
 import "motif/extension/v1/options.proto";
 import "motif/extension/v1/reference.proto";
 ```
+
+## Contributing
+
+See
+[CONTRIBUTING.md](https://github.com/motif-io/motif-proto/blob/main/CONTRIBUTING.md)
+for information about contributing to the Motif platform.
 
 ## License
 

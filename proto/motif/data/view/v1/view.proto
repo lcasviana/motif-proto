@@ -6,6 +6,7 @@ package motif.data.view.v1;
 
 import "buf/validate/validate.proto";
 import "motif/data/external/v1/categories.proto";
+import "motif/data/filter/v1/filter.proto";
 import "motif/data/geometry/v1/geometry.proto";
 import "motif/data/style/v1/style.proto";
 import "motif/extension/v1/options.proto";
@@ -36,6 +37,9 @@ enum ViewKind {
   // Reflected ceiling plan: an upward-looking plan-family view. Distinct from
   // PLAN because its camera direction and view-range semantics differ.
   VIEW_KIND_RCP = 7;
+  // A schedule: a table laid out from its `ScheduleDefinition` in the view's
+  // own paper space, framing nothing in the model.
+  VIEW_KIND_SCHEDULE = 8;
 }
 
 // Distinguishes the documentation role of an elevation-family view (a view
@@ -67,8 +71,12 @@ message View {
 
 // A type definition for views. Carries the `ViewKind` and default parameter
 // values that serve as starting values when a new view is created from this type.
+//
+// Deprecated: view definitions are constructed at runtime, not copied from persisted
+// data, do not use.
 message ViewType {
   option (motif.extension.v1.message).component = 42;
+  option deprecated = true;
 
   // The kind of view this type produces.
   ViewKind kind = 1;
@@ -233,13 +241,29 @@ message ViewScale {
 //
 // Lives on the view the tags are drawn in. Absent means scale 1, matching tags
 // authored before this component existed.
+//
+// Deprecated: this functionality covered by other components, do not use.
 message ViewTagGraphics {
   option (motif.extension.v1.message).component = 186;
+  option deprecated = true;
 
   // Multiplier on the tags' paper size, including labels. Must be positive.
   // 1 is today's size; 0.6 draws heads, marks, arrows, tails, and numbers at
   // 0.6 of that size.
   double scale = 1 [(buf.validate.field).double.gt = 0];
+}
+
+// Model-space dimensions of a section tag's displayed extent. The tag's
+// transform supplies its center; its target view supplies the cut direction.
+// Shared by every view displaying the tag, independently of the view crop.
+message SectionTagExtent {
+  option (motif.extension.v1.message).component = 228;
+
+  // Length of the section line in plan views, in model units.
+  double width = 1 [(buf.validate.field).double.gt = 0];
+
+  // Length of the section line in elevation views, in model units.
+  double height = 2 [(buf.validate.field).double.gt = 0];
 }
 
 // Graphic break in a section view's cut-line marker. Lives on the section view
@@ -255,6 +279,57 @@ message SectionLineBreak {
 
   // Length from the tail end toward the middle, with the same units.
   double tail_stub_paper_length = 2 [(buf.validate.field).double.gt = 0];
+}
+
+// Appearance overrides for level datums drawn in this elevation or section view.
+// Missing entries and fields inherit the model's placement and displayed extent.
+message LevelTagOverrides {
+  option (motif.extension.v1.message).component = 195;
+
+  option (buf.validate.message).cel = {
+    id: "level_tag_overrides.unique_levels"
+    message: "each level may have at most one override in a view"
+    expression: "this.entries.map(entry, entry.level.entity_id).unique()"
+  };
+
+  // At most one entry per level. Empty entries are omitted.
+  repeated LevelTagOverride entries = 1;
+}
+
+// Appearance of one level's datum in the owning view. Does not change the level.
+message LevelTagOverride {
+  // The level being annotated, in the same model as the host view.
+  motif.extension.v1.EntityReference level = 1 [(buf.validate.field).required = true];
+
+  // Which heads and labels are visible. The datum remains when neither is shown.
+  // Unset inherits model placement; an explicitly unspecified value is invalid.
+  optional Ends ends = 2 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: 0
+  }];
+
+  // Distances inward from the inherited displayed endpoints, in model meters.
+  // Left and right are defined by the host view's horizontal axis. Crop changes
+  // recompute the inherited endpoints; these distances remain unchanged.
+  // If the trims exceed the available span, display them proportionally reduced
+  // to retain a drawable line, without changing these authored distances.
+  optional double left_trim = 3 [(buf.validate.field).double = {
+    gte: 0
+    finite: true
+  }];
+  optional double right_trim = 4 [(buf.validate.field).double = {
+    gte: 0
+    finite: true
+  }];
+
+  // Visible ends of a level datum, as seen in the host view.
+  enum Ends {
+    ENDS_UNSPECIFIED = 0;
+    ENDS_LEFT = 1;
+    ENDS_RIGHT = 2;
+    ENDS_BOTH = 3;
+    ENDS_NONE = 4;
+  }
 }
 
 // A 3D oriented bounding box that clips the view's visible volume.
@@ -298,6 +373,9 @@ message CropRegion {
 
 // Per-view visibility rules: the ordered overrides that decide which elements
 // the view draws. Lives on the view entity.
+//
+// This component is legacy: readers still apply it, and `ViewFilterRules` on
+// the same entity override it.
 //
 // Absent from a view means every element is visible. Rules are evaluated in
 // order against each element and the last matching rule wins, so a broad hide
@@ -358,6 +436,188 @@ message VisibilityRules {
     // The category to select. `UNSPECIFIED` selects nothing.
     motif.data.external.v1.RevitCategory category = 1;
   }
+}
+
+// Sparse per-element stroke overrides. Lives on the view entity.
+//
+// Resolve each stroke property independently. Use the element override first,
+// then the legacy outline-style group's Color or LineStyle for cut strokes.
+// Each property still unset falls through to the first matching
+// ViewFilterRules rule that sets a style, the model graphic style, the source
+// style, the applicable view defaults (ViewStyle for cut, ModelEdges for
+// projection), then application defaults. Annotations skip both view defaults.
+//
+// Writers put every new per-element stroke edit here and create no outline-style
+// groups. On a partial cut edit or reset, carry forward the legacy color, valid
+// pen index, and pattern wherever the property is untouched by the edit and
+// unset in the override. When carrying forward a pattern from LineStyle, use
+// explicit "Solid" for an absent pattern or empty pattern name.
+// A legacy fixed width without a valid pen index falls back to inheritance.
+// A reset removes the requested property or stroke so it inherits. A reset
+// of all stroke overrides for an element includes the cut stroke.
+//
+// In the same cut edit or reset, delete the legacy outline-style group for
+// that source and view. If the group carries other persisted data, remove
+// only its outline Color and LineStyle components. Projection-only edits and
+// resets apply only to the projection override.
+// Per-element cap fills are resolved separately through CapFillStyle.
+message ViewGraphicOverrides {
+  option (motif.extension.v1.message).component = 259;
+
+  option (buf.validate.message).cel = {
+    id: "view_graphic_overrides.unique_sources"
+    message: "each source entity may have at most one graphic override in a view"
+    expression: "this.elements.map(element, element.source.entity_id).unique()"
+  };
+
+  // The lowest reader version that understands the component-level fields.
+  // Writers raise it when using a new component-level field or variant.
+  // A reader below this version skips the component and leaves its bytes
+  // unchanged. When copying a view within the same model, the reader may copy
+  // the component bytes verbatim. Version 0 covers the initial component
+  // fields.
+  uint32 min_reader_version = 1;
+
+  // Field 2 was used for filter bindings in an earlier draft.
+  reserved 2;
+  reserved "bindings";
+
+  // At most one entry per source entity. Readers ignore entries whose source
+  // no longer exists. Writers remove empty deltas and may remove entries for
+  // deleted sources. An entry stays tied to its original entity ID.
+  repeated ViewGraphicElementOverride elements = 3;
+}
+
+// One source entity's view-local sparse graphic exception.
+message ViewGraphicElementOverride {
+  // Source entity in the model containing the view. Cross-model element
+  // references require a separate identity and versioning contract.
+  motif.extension.v1.EntityReference source = 1 [(buf.validate.field).required = true];
+
+  // Properties set for this source in the containing view.
+  ViewGraphicDelta delta = 2 [(buf.validate.field).required = true];
+
+  // The lowest reader version that understands this entry, including its
+  // nested fields. Writers raise it when using a newer entry field or variant.
+  // A reader below this version skips this entry and still applies supported
+  // entries. The skipped entry still counts toward the one-entry-per-source
+  // limit, and the reader treats that source's view-local stroke overrides as
+  // read-only, including during bulk edits and resets. It may edit other
+  // entries only if it preserves this entry's bytes unchanged. Version 0
+  // covers the initial entry fields.
+  uint32 min_reader_version = 3;
+}
+
+// Independent sparse stroke exceptions for cut and projection graphics.
+// Material application and fill properties are outside this component's scope.
+message ViewGraphicDelta {
+  // Cut stroke. Unset leaves all cut properties to the next layer.
+  ViewGraphicStroke cut = 1;
+
+  // Projection stroke. Unset leaves all projection properties to the next layer.
+  ViewGraphicStroke projection = 2;
+}
+
+// Independently optional stroke properties. An absent property inherits.
+message ViewGraphicStroke {
+  // Pen-table index; an unset pen inherits.
+  optional uint32 pen_size = 1 [(buf.validate.field).uint32 = {
+    gte: 1
+    lte: 16
+  }];
+
+  // Explicit color. Black is a value and is distinct from an unset color.
+  motif.data.style.v1.Color color = 2;
+
+  // An unset pattern inherits. The named pattern "Solid" and an inline empty
+  // cycle both explicitly select a continuous stroke.
+  oneof pattern {
+    // Built-in or catalog-qualified line pattern name.
+    string pattern_ref = 3 [(buf.validate.field).string.min_len = 1];
+
+    // Inline line pattern, in printed-paper units.
+    motif.data.style.v1.LinePattern pattern_def = 4;
+  }
+}
+
+// Per-view filter rules: the overrides that decide which elements the view
+// draws and how it draws them. Lives on the view entity.
+//
+// The rules are in priority order: the first rule has the highest priority.
+// An element's visibility comes from the first matching rule that sets one.
+// Its style comes from the first matching rule that sets a `style`, and later
+// rules do not fill gaps in that style. A rule that sets no visibility leaves
+// visibility to later rules, and one that sets no `style` leaves the style to
+// later rules.
+//
+// These rules override `VisibilityRules`: an element whose visibility no rule
+// here sets is hidden or shown as `VisibilityRules` decide, and is visible when
+// they do not. Their styles are a layer of the order in
+// `motif.data.style.v1.GraphicStyleAsset`, below the per-(source, view)
+// overrides and above the model's `motif.data.style.v1.GraphicStyleBindings`,
+// so each property that the deciding rule's style leaves unset, or every
+// property when no rule sets a style, comes from the first matching model
+// binding and the layers below it.
+//
+// A writer of this component puts every new visibility edit here, including a
+// category edit as a rule whose expression selects the category, and adds no
+// rules to `VisibilityRules`. An edit adds or changes only the rules it is
+// about and copies no rules from `VisibilityRules`. A copy of a view may carry
+// the view's `VisibilityRules` unchanged. A new view that starts from another
+// view's visibility may instead have no `VisibilityRules` and start here with
+// that view's rules, followed by rules that hide what that view's
+// `VisibilityRules` hide.
+//
+// A field added to this message or to a rule must not change what any rule
+// decides for a reader that does not know it. A reader that finds an unknown
+// field on this message, outside the rules, must not rewrite the component
+// but may copy its bytes unchanged.
+message ViewFilterRules {
+  option (motif.extension.v1.message).component = 243;
+
+  repeated ViewFilterRule rules = 1 [(buf.validate.field).repeated.max_items = 1000];
+
+  // One override. A new way to select is a new filter node, which makes the
+  // rule unreadable to older readers. A rule the reader cannot read, or whose
+  // expression fails, such as through a saved filter that is missing or
+  // unreadable, is skipped: it never matches. A malformed `style` makes the
+  // whole rule unreadable, visibility included. A reader that skips a rule, or
+  // finds an unknown field in it, must not rewrite the rule but may keep its
+  // bytes unchanged, move it, or remove it.
+  message ViewFilterRule {
+    option (buf.validate.message).cel = {
+      id: "view_filter_rule.effect"
+      message: "a rule must set a visibility or a style"
+      expression: "this.visibility != 0 || has(this.style)"
+    };
+
+    // Which elements this rule selects, in the scope of the view. Targets
+    // with `model` unset name entities of the model that holds the view. A
+    // rule that follows a saved filter, and so its edits, has an expression
+    // whose root is a `saved_filter` node naming a
+    // `motif.data.filter.v1.SavedFilter` of that model. A rule whose
+    // expression names another model's saved filter is reserved for a later
+    // version; readers skip it.
+    motif.data.filter.v1.FilterExpression expression = 1 [(buf.validate.field).required = true];
+
+    // A value the reader does not know makes the rule unreadable.
+    ViewFilterVisibility visibility = 3;
+
+    // The style that the selected elements are drawn with. The target entity
+    // carries `motif.data.style.v1.GraphicStyleAsset` or
+    // `motif.data.style.v1.GraphicStyleAssetWithChannelSources`. An unset
+    // `model` means the model that holds the view.
+    motif.data.style.v1.PinnedStyleAssetReference style = 4;
+  }
+}
+
+// What a `ViewFilterRules` rule does to the visibility of the elements it
+// selects.
+enum ViewFilterVisibility {
+  // Sets no visibility.
+  VIEW_FILTER_VISIBILITY_UNSPECIFIED = 0;
+  VIEW_FILTER_VISIBILITY_HIDE = 1;
+  VIEW_FILTER_VISIBILITY_SHOW = 2;
 }
 
 // The result of projecting a source entity's geometry through a view's

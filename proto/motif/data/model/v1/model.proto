@@ -1,7 +1,7 @@
 syntax = "proto3";
 
 // Components specific to models and model-related feature sets: workplanes,
-// sketches, levels, walls, joins, and unit settings.
+// sketches, levels, walls, joins, rooms, and unit settings.
 package motif.data.model.v1;
 
 import "buf/validate/validate.proto";
@@ -43,6 +43,22 @@ message Curve2 {
 
   // The curve geometry.
   motif.data.geometry.v1.Curve2 curve = 1;
+}
+
+// A freehand sketch: one hand-drawn stroke, kept as a list of curves so that a partial erase
+// can leave gaps while the entity stays one object. Starts with one curve. Moves and scales
+// as a whole; its control points are never edited one by one, and modeling tools (walls,
+// boundaries) do not accept it until it is converted to ordinary curves.
+message FreehandSketch {
+  option (motif.extension.v1.message).component = 261;
+
+  // The pieces of the stroke, in drawing order, each a planar NURBS in the entity's frame. A
+  // partial erase can split one stroke into several pieces; the bound is a sanity limit that
+  // can be raised later.
+  repeated motif.data.geometry.v1.Nurbs2 curves = 1 [
+    (buf.validate.field).repeated.min_items = 1,
+    (buf.validate.field).repeated.max_items = 25
+  ];
 }
 
 // 3D point geometry.
@@ -116,6 +132,45 @@ enum UnitNotation {
   UNIT_NOTATION_FRACTIONAL = 1;
   // Decimal notation.
   UNIT_NOTATION_DECIMAL = 2;
+}
+
+// Symbols used in formatted length labels. Applications determine which symbols
+// are valid for the selected unit and notation.
+enum UnitSymbol {
+  // Legacy settings omit optional symbols.
+  UNIT_SYMBOL_UNSPECIFIED = 0;
+  // Omit optional unit symbols.
+  UNIT_SYMBOL_NONE = 1;
+  // Millimeter symbol: mm.
+  UNIT_SYMBOL_MM = 2;
+  // Centimeter symbol: cm.
+  UNIT_SYMBOL_CM = 3;
+  // Decimeter symbol: dm.
+  UNIT_SYMBOL_DM = 4;
+  // Meter symbol: m.
+  UNIT_SYMBOL_M = 5;
+  // Decameter symbol: dam.
+  UNIT_SYMBOL_DAM = 6;
+  // Hectometer symbol: hm.
+  UNIT_SYMBOL_HM = 7;
+  // Kilometer symbol: km.
+  UNIT_SYMBOL_KM = 8;
+  // Foot symbol: '.
+  UNIT_SYMBOL_FOOT_SINGLE_QUOTE = 9;
+  // Foot abbreviation: ft.
+  UNIT_SYMBOL_FT = 10;
+  // Linear foot abbreviation: LF.
+  UNIT_SYMBOL_LF = 11;
+  // Inch symbol: ".
+  UNIT_SYMBOL_INCH_DOUBLE_QUOTE = 12;
+  // Inch abbreviation: in.
+  UNIT_SYMBOL_IN = 13;
+  // Yard abbreviation: yd.
+  UNIT_SYMBOL_YD = 14;
+  // Furlong abbreviation: fur.
+  UNIT_SYMBOL_FUR = 15;
+  // Mile abbreviation: mi.
+  UNIT_SYMBOL_MI = 16;
 }
 
 // A unit of length.
@@ -215,6 +270,9 @@ message ModelUnitSettings {
   AreaUnitGroup area = 3;
   // Angle display settings.
   AngleUnitGroup angle = 4;
+  // Selected length symbol. Applications validate it against the effective unit
+  // and notation when displaying labels.
+  UnitSymbol unit_symbol = 5;
 }
 
 // Wall-asset compose behavior. Reads the 6 declared sub-parameters (workplane,
@@ -542,6 +600,51 @@ message ParameterBindingsBehavior {
 
   // The bindings used to resolve each declared parameter, keyed by name.
   map<string, ParameterBinding> bindings = 3;
+}
+
+// A named set of an asset's parameters that the asset's variants set together.
+// Lives on a group entity named by `motif.data.core.v1.AssignedName`. A group
+// with no variants is valid.
+//
+// A variant is an entity with `motif.data.core.v1.IsOfType` at the group
+// (`BINDING_MODE_ASSIGNED`), an `AssignedName`, and a `ResolvedParameters` with
+// one value per key in `parameter_keys`. An instance uses a variant by binding
+// each of the group's parameters in its `ParameterBindingsBehavior` to a
+// `DataReference` at the variant's `ResolvedParameters.values[<key>]`, so a
+// variant edit reaches every bound instance. These bindings are the only record
+// of which variant an instance uses, and an instance uses at most one variant
+// per group. An instance's asset is the one its `SourceAsset` names, or else
+// the one its `motif.data.core.v1.Instance` names.
+//
+// Writers keep the groups of one asset on disjoint keys, write a value into
+// every variant when they add a key, and rebind instances to literal values
+// before they remove a key or delete a variant.
+//
+// Readers ignore a variant value for a key outside `parameter_keys`, a key the
+// asset does not declare, and a group whose `asset` does not resolve. A reader
+// that predates this component still evaluates variant-bound instances, because
+// the bindings are ordinary `DataReference`s.
+message AssetVariantGroup {
+  option (motif.extension.v1.message).component = 192;
+
+  // The asset whose parameters the group covers. Required.
+  motif.extension.v1.EntityReference asset = 1 [(buf.validate.field).required = true];
+
+  // Optional. When set, `asset` is resolved against this model rather than the
+  // group's own model, for example a Standard Library asset. Readers match a
+  // group to an asset by model ID and entity ID; `model_version` records the
+  // asset version whose declarations `parameter_keys` was checked against.
+  motif.extension.v1.ModelReference model = 2;
+
+  // Keys into the asset's `ParameterDeclarations.declarations` that the
+  // group's variants set. Order carries no meaning.
+  repeated string parameter_keys = 3 [(buf.validate.field).repeated = {
+    min_items: 1
+    unique: true
+    items: {
+      string: {min_len: 1}
+    }
+  }];
 }
 
 // A behavior which copies component data from configured sources to output entities.
@@ -906,13 +1009,13 @@ message TessellateShapeBehavior {
   ];
 }
 
-// B-rep geometry.
+// Boundary-representation (B-rep) geometry stored on a model entity.
 //
-// `bodies` carries one OCCT BRepTools binary payload per body in the shape.
+// This component is internal to Motif. External callers should not write it.
 message Shape {
   option (motif.extension.v1.message).component = 94;
 
-  // One OCCT BRepTools binary payload per body.
+  // One opaque payload per body.
   repeated bytes bodies = 1;
 }
 
@@ -1358,6 +1461,27 @@ message SourceAsset {
   // Optional. When set, the source entity is resolved against this model and
   // version rather than the materialized entity's own model.
   motif.extension.v1.ModelReference model = 2;
+}
+
+// Records the asset definition a copied asset was copied from, in another
+// model, the Standard Library, or the same model when the asset was
+// duplicated. Set on every copied top-level definition.
+//
+// It names the immediate source: the source entity and the source model at the
+// version the copy was taken from. A copy of a copy therefore records the copy
+// it was made from, not the original.
+//
+// Provenance only. The source may later be removed, so these references can
+// name an entity that no longer exists. Materialized clones (see
+// `SourceAsset`) do not inherit this component.
+message CopiedFrom {
+  option (motif.extension.v1.message).component = 194;
+
+  // The source asset entity. Required.
+  motif.extension.v1.EntityReference entity = 1 [(buf.validate.field).required = true];
+
+  // The source model, at the version the copy was taken from. Required.
+  motif.extension.v1.ModelReference model = 2 [(buf.validate.field).required = true];
 }
 
 // Authored declarations for stable reference geometry on an asset.
@@ -1929,6 +2053,25 @@ message Geometry2dEntrySpec {
     // Curves constructed from resolved parameters.
     Geometry2dConstruction construction = 5;
   }
+
+  // How the derived entry draws the source curves. Evaluators that predate
+  // this field derive every entry as curves; evaluators that do not recognize
+  // the value mark the entry FAILED.
+  Geometry2dEntryShape shape = 6 [(buf.validate.field).enum.defined_only = true];
+}
+
+// How a `Geometry2d` entry draws its curves.
+enum Geometry2dEntryShape {
+  // The reader's default, which is `CURVES`.
+  GEOMETRY2D_ENTRY_SHAPE_UNSPECIFIED = 0;
+
+  // Linework: the derived entry carries the curves as `curves`.
+  GEOMETRY2D_ENTRY_SHAPE_CURVES = 1;
+
+  // A solid fill: the curves, in order, form one closed loop that becomes the
+  // `exterior` of the derived entry's `region`. Writers mark the entry FAILED
+  // when the curves do not close.
+  GEOMETRY2D_ENTRY_SHAPE_REGION = 2;
 }
 
 // An authored construction producing one entry's curves and the local frame
@@ -2014,9 +2157,9 @@ message Arc2Construction {
 }
 
 // Derived 2D drawing geometry produced from an asset's `Geometry2dBehavior`.
-// Curves are display linework, not solid model geometry. Entries are keyed by
-// the authored entry name; draw order is the entries' `priority`, not map
-// iteration or encoding order.
+// Entries are display linework and fills, not solid model geometry. Entries
+// are keyed by the authored entry name; draw order is the entries' `priority`,
+// not map iteration or encoding order.
 message Geometry2d {
   option (motif.extension.v1.message).component = 176;
 
@@ -2038,8 +2181,8 @@ message Geometry2dEntry {
   // Draw order copied from the authored entry.
   uint32 priority = 2;
 
-  // Whether this entry's curves were generated from the current inputs.
-  // `curves` is empty unless the status is SUCCEEDED, so consumers never use
+  // Whether this entry's geometry was generated from the current inputs.
+  // `primitive` is unset unless the status is SUCCEEDED, so consumers never use
   // stale geometry produced from older input values.
   Geometry2dEntryStatus status = 3 [(buf.validate.field).enum.defined_only = true];
 
@@ -2050,10 +2193,14 @@ message Geometry2dEntry {
   // composes an absent (degenerate, zero-axis) frame.
   motif.data.geometry.v1.CoordinateSystem3 frame = 4;
 
-  // The drawable geometry.
+  // The drawable geometry. A reader that does not recognize the set member
+  // does not draw the entry.
   oneof primitive {
     // Curves (open or closed), drawn as linework.
     motif.data.geometry.v1.Curve2List curves = 5;
+
+    // A closed region, drawn as a solid fill with its boundary as linework.
+    motif.data.geometry.v1.ClosedRegion2D region = 6;
   }
 }
 
@@ -2077,7 +2224,7 @@ enum Geometry2dEntryStatus {
   // The entry was generated from the current inputs.
   GEOMETRY2D_ENTRY_STATUS_SUCCEEDED = 1;
 
-  // The entry could not be generated; `curves` is empty.
+  // The entry could not be generated; `primitive` is unset.
   GEOMETRY2D_ENTRY_STATUS_FAILED = 2;
 }
 
@@ -2244,4 +2391,54 @@ message CompositePresentation {
     // The row keys shown on this page, in display order.
     repeated string row_keys = 2 [(buf.validate.field).repeated.min_items = 1];
   }
+}
+
+// A stored relationship. `inputs` are the function's parameters, in order.
+// `output` is the list of values the function writes, in result order: one
+// value is the function's result, and more than one is a record with one
+// field per output.
+//
+// When `member_cap` is set, the function returns either a count or a list of
+// section poses, instead of `output`. A count copies `member_component_data`
+// onto that many entities. A section pose is the plane normal to a curve:
+// origin, X across the section, Z along the tangent. Regeneration copies the
+// template and writes that pose as an Isometry, so a translation in the plane
+// and a rotation about its normal are stored on the member. Indices from the
+// list length, or the count, up to the cap are deleted. A count or a list
+// past the cap fails the pass.
+message CustomRegenerateBehavior {
+  option (motif.extension.v1.message).component = 220;
+
+  // The function's parameters, in order. Each reference may name a different
+  // component, so a single expected type would reject a legal input.
+  // buf:lint:ignore MOTIF_DATA_REFERENCE_MISSING_EXPECTED_TYPE
+  repeated motif.extension.v1.DataReference inputs = 1;
+  // The values the function writes, in result order. One value is the
+  // function's result. More than one is a record with one field per output.
+  // Unused when `member_cap` is set. Each reference may name a different
+  // component, so a single expected type would reject a legal output.
+  // buf:lint:ignore MOTIF_DATA_REFERENCE_MISSING_EXPECTED_TYPE
+  repeated motif.extension.v1.DataReference output = 2;
+  // The compiled regeneration function.
+  bytes function = 3;
+  // A human-readable description of the relationship.
+  string description = 4;
+  // When set, the function returns a count or a list of section poses instead
+  // of `output`, and regeneration creates at most this many member entities.
+  uint32 member_cap = 5;
+  // The component copied onto each member when the function returns a count.
+  int32 member_component_type = 6;
+  // The component payload copied onto each member when the function returns a
+  // count.
+  bytes member_component_data = 7;
+}
+
+// A marker component identifying a space's area representation.
+message SpaceAreaRepresentation {
+  option (motif.extension.v1.message).component = 221;
+}
+
+// A marker component identifying a space's volume representation.
+message SpaceVolumeRepresentation {
+  option (motif.extension.v1.message).component = 222;
 }

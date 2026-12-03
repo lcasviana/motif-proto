@@ -4,6 +4,7 @@ syntax = "proto3";
 package motif.data.annotation.v1;
 
 import "buf/validate/validate.proto";
+import "google/protobuf/empty.proto";
 import "motif/data/geometry/v1/geometry.proto";
 import "motif/data/model/v1/model.proto";
 import "motif/data/style/v1/style.proto";
@@ -47,6 +48,14 @@ message TextAnnotation {
   // through the entity's own style components. Unset reads as the application
   // default: pen 1, continuous stroke, black.
   AnnotationLeaderStyle leader_style = 8;
+  // Opacity of `fill`, 0 (transparent) to 1 (opaque). Meaningful only while
+  // `fill` is set. Unset draws the fill opaque where the annotation is viewed
+  // head-on; a reader may lower it where the annotation can be viewed at a
+  // skew, so the text stays legible. A set value renders as given everywhere.
+  optional float fill_opacity = 9 [(buf.validate.field).float = {
+    gte: 0
+    lte: 1
+  }];
 }
 
 // One shoulder from the annotation to an elbow, branching to one or more heads.
@@ -87,21 +96,98 @@ message AnnotationLeaderStyle {
   // pattern in `pattern_ref` (unset or "Solid" is a continuous stroke). `width`
   // is written as 0 and ignored: leaders are pen-sized lines.
   motif.data.style.v1.LineStyle line = 2;
+  // The head shape. UNSPECIFIED reads as ARROW_CLOSED.
+  ArrowheadType arrowhead_type = 3;
+  // The head's printed size in metres, measured to the stroke centreline.
+  // Unset reads as the model's unit default (2.5 mm metric, 3/32 in imperial).
+  optional float arrowhead_size = 4;
+  // The included tip angle of the two arrow shapes in radians, 0 < angle <= pi/2.
+  // Unset reads as 30 degrees. The other shapes keep it unused.
+  optional float arrowhead_angle_rad = 5;
+}
+
+// The shape a leader or a dimension line ends in: a text annotation's leaders
+// (AnnotationLeaderStyle) and anything styled by an ArrowheadStyleAsset.
+enum ArrowheadType {
+  ARROWHEAD_TYPE_UNSPECIFIED = 0;
+  // A filled triangle with its point on the end point.
+  ARROWHEAD_TYPE_ARROW_CLOSED = 1;
+  // The two sides of that triangle, unfilled.
+  ARROWHEAD_TYPE_ARROW_OPEN = 2;
+  // A filled dot centred on the end point.
+  ARROWHEAD_TYPE_FILLED_CIRCLE = 3;
+  // A tick across the end point, 45 degrees clockwise of the line.
+  ARROWHEAD_TYPE_DIAGONAL = 4;
+}
+
+// A named, reusable arrowhead: an arrowhead style asset. Lives on an asset
+// entity (core.v1.Asset + a name) in any library a model can reach. Leaders and
+// dimension lines end in one. The style has no color: the head draws in its
+// host line's.
+//
+// Every field is optional; an unset field leaves that property to whatever
+// applies beneath this style (ultimately the application default).
+message ArrowheadStyleAsset {
+  option (motif.extension.v1.message).component = 225;
+
+  // The head shape. UNSPECIFIED leaves it unset.
+  ArrowheadType arrowhead_type = 1;
+  // The head's printed size in millimetres on paper, measured to the stroke
+  // centreline: the length along the host line for the two arrows, the
+  // diameter for the filled circle, the tick's length for the diagonal.
+  //
+  // Millimetres on paper for every host, matching DimensionStyle and
+  // TextStyleAsset.printed_height_mm, so the head holds its printed size across
+  // view scales. A dimension reads it as is. A leader stores its head size in
+  // metres (AnnotationLeaderStyle.arrowhead_size), so a leader taking this
+  // style divides it by 1000.
+  optional float size_mm = 2 [(buf.validate.field).float.gt = 0];
+  // The included tip angle of the two arrow shapes in radians, 0 < angle <= pi/2.
+  // The other shapes keep it unused.
+  optional float angle_rad = 3 [(buf.validate.field).float = {
+    gt: 0
+    lte: 1.5707964
+  }];
+  // The head's stroke weight: a pen index into the project's pen-width table,
+  // whose on-paper width resolves per view scale.
+  //
+  // Unset, the head draws at its host line's weight, whatever that is: a
+  // leader's pen, or a dimension's DimensionStyle.Line weight, including the
+  // screen-constant hairline a dimension draws at pen 0. A hairline head is
+  // expressed that way, so a style saved from a hairline dimension leaves this
+  // unset rather than writing 0.
+  //
+  // Set, it overrides the host line's weight for the head alone, the way a
+  // diagonal tick is drawn heavier than the line it ends. For a dimension this
+  // is the one exception to its line, extension lines and terminators sharing
+  // one look: they keep DimensionStyle.Line's weight, and only the head takes
+  // this pen.
+  optional uint32 pen_size = 4 [(buf.validate.field).uint32 = {
+    gte: 1
+    lte: 16
+  }];
 }
 
 // A persisted dimension annotation.
 //
-// Only the source grain persists: definition anchors and the placement rule
-// (style reference and per-view presence are reserved extensions). Lifecycle is
-// not persisted — existing in persisted data IS the permanent lifecycle; the
-// loader stamps it and the commit path guarantees it. Derived geometry
-// (resolved points, part meshes, labels) is regenerated client-side and never
-// enters changesets.
+// Only the authored data persists: definition anchors, the placement rule and
+// local styling. Shared style relationships live in DimensionStyleSource.
+// A persisted dimension has a permanent lifecycle. The loader stamps it and
+// the commit path guarantees it. Clients regenerate derived geometry
+// (resolved points, part meshes, labels) from the authored data.
+// A reader that cannot interpret the kind or placement arm must not rewrite
+// this component or treat it as an empty annotation.
 message Dimension {
   option (motif.extension.v1.message).component = 120;
+  option (buf.validate.message).cel = {
+    id: "circular_placement_matches_kind"
+    message: "circular geometry and circular placement must appear together"
+    expression: "has(this.circular) == has(this.circular_placement)"
+  };
 
   // Which curve of the referenced entity a feature anchor evaluates: the
-  // entity's own Curve2, or a wall's symbolic thickness-aware derived curves
+  // entity's own Curve2, an authored boundary segment, or a wall's symbolic
+  // thickness-aware derived curves
   // (the baseline behind its Requires link, or a face offset by half the
   // footprint width — re-derived at every resolve, so a thickness edit moves
   // the face and the dimension follows). Face sides are named in the baseline
@@ -117,6 +203,8 @@ message Dimension {
     CURVE_REF_WALL_FACE_LEFT = 3;
     // The wall face right of the baseline curve direction.
     CURVE_REF_WALL_FACE_RIGHT = 4;
+    // A segment of the entity's authored boundary in stored curve order.
+    CURVE_REF_BOUNDARY_SEGMENT = 5;
   }
 
   // Where along the referenced curve the definition point sits. NEAREST is a
@@ -160,10 +248,46 @@ message Dimension {
     MEASUREMENT_DIRECTION_PLANE_Y = 3;
   }
 
-  // A structured feature reference on a synced entity. Stable across reload
-  // and reimport because it references the component's own topology (curves,
-  // baselines, footprint widths), never a mesh buffer.
+  // A zero-based position in an entity's authored boundary. All indices follow
+  // stored region, interior-loop, and curve order. This is not topological
+  // identity: reordering or replacing the boundary can change its meaning.
+  // Out-of-range indices are unresolved; consumers must not clamp to another segment.
+  message BoundarySegmentIndex {
+    // Region in MultiClosedRegion2D.regions. A lone ClosedRegion2D or legacy
+    // Curve2List has one region at index 0.
+    uint32 region_index = 1;
+    // The exterior loop or one of the region's interior loops.
+    oneof loop {
+      option (buf.validate.oneof).required = true;
+      // The region's exterior loop.
+      google.protobuf.Empty exterior = 2;
+      // Interior loop in ClosedRegion2D.interiors.
+      uint32 interior_index = 3;
+    }
+    // Curve in the selected loop's Curve2List.curves.
+    uint32 segment_index = 4;
+  }
+
+  // A boundary-segment target. The wrapper reserves room for future reference
+  // forms without changing how an EntityFeature carries its boundary target.
+  message BoundarySegmentReference {
+    oneof target {
+      option (buf.validate.oneof).required = true;
+      // A positional reference in stored boundary order.
+      BoundarySegmentIndex by_index = 1;
+    }
+  }
+
+  // A structured feature reference on a synced entity. References a curve or
+  // a stored boundary position, not a mesh buffer.
   message EntityFeature {
+    option (buf.validate.message).cel = {
+      id: "boundary_segment_matches_curve"
+      message: "boundary_segment must be set exactly when curve is BOUNDARY_SEGMENT"
+      // CURVE_REF_BOUNDARY_SEGMENT = 5. Use its value for CEL runtime compatibility.
+      expression: "(this.curve == 5) == has(this.boundary_segment)"
+    };
+
     // The referenced entity. Commit asserts the target is persisted. Required.
     motif.extension.v1.EntityReference entity = 1 [(buf.validate.field).required = true];
     // Which curve of the referenced entity the anchor evaluates.
@@ -172,6 +296,8 @@ message Dimension {
     CurveStation station = 3;
     // Curve parameter, meaningful only when station == CURVE_STATION_PARAM.
     double param = 4;
+    // Required exactly when curve is CURVE_REF_BOUNDARY_SEGMENT.
+    BoundarySegmentReference boundary_segment = 5;
   }
 
   // A reference to one of an entity's ReferenceGeometry datums — a named plane
@@ -269,6 +395,56 @@ message Dimension {
     Ray b = 3;
   }
 
+  // The measured length of one circular source. The source identity is held
+  // by DimensionSource on the same entity, never in derived points or radii.
+  message CircularGeometry {
+    enum Measurement {
+      MEASUREMENT_UNSPECIFIED = 0;
+      MEASUREMENT_RADIUS = 1;
+      MEASUREMENT_DIAMETER = 2;
+    }
+    Measurement measurement = 1 [
+      (buf.validate.field).enum.defined_only = true,
+      (buf.validate.field).enum.not_in = 0
+    ];
+  }
+
+  // Placement in the source's stable carrier plane, independent of the
+  // circle's fitted parameter frame. The direction runs through the current
+  // resolved center. See DimensionSource for each selector's carrier plane.
+  message CircularPlacement {
+    option (buf.validate.message).cel = {
+      id: "circular_text_offset_finite"
+      message: "circular text displacement must be finite"
+      expression: "!has(this.text_offset) || (!this.text_offset.x.isNan() && !this.text_offset.x.isInf() && !this.text_offset.y.isNan() && !this.text_offset.y.isInf())"
+    };
+
+    // Angle in the source owner's carrier plane, measured counterclockwise
+    // from its positive U axis, radians.
+    double owner_plane_angle_radians = 1 [(buf.validate.field).double.finite = true];
+    // The natural text anchor on the ray through the current resolved center.
+    // Inside placement follows radius changes proportionally; outside placement
+    // preserves its distance beyond the rim.
+    oneof text_position {
+      option (buf.validate.oneof).required = true;
+      // Nonnegative distance beyond the positive circular rim, meters.
+      double outside_rim_clearance = 2 [(buf.validate.field).double = {
+        finite: true
+        gte: 0
+      }];
+      // Fraction of the current radius along the ray, from center (0) to rim (1).
+      // Zero keeps the natural text anchor centered through any radius edit.
+      double inside_radius_fraction = 4 [(buf.validate.field).double = {
+        finite: true
+        gte: 0
+        lte: 1
+      }];
+    }
+    // Additional label displacement in model meters: X follows the attachment
+    // ray and Y is its in-plane counterclockwise perpendicular. Unset is zero.
+    OwnPlacement.TextOffset text_offset = 3;
+  }
+
   // The captured dimension plane: plane normal plus the signed in-plane offset
   // direction (which side of the measured line the dimension line sits on).
   // World-fixed in v1; the feature-relative frame is a reserved extension.
@@ -279,30 +455,80 @@ message Dimension {
     motif.data.geometry.v1.UnitVector3 offset_direction = 2;
   }
 
+  // A visual displacement of a linear dimension's witness-line origin.
+  message WitnessOriginOffset {
+    // Signed distance from the resolved anchor along the dimension's live
+    // signed in-plane offset direction, meters. Unset leaves the origin at
+    // the anchor; zero is an explicit authored offset. This moves only the
+    // witness-line origin, never the measured anchor or dimension value.
+    optional double offset = 1 [(buf.validate.field).double.finite = true];
+  }
+
   // Per-dimension placement. Never a world-space point: the placement point is
   // converted to basis + offset at commit and the plane re-derives on load.
   message OwnPlacement {
+    // Legacy label side in the captured dimension plane, independent of view rotation
+    // and the text's readable orientation.
+    enum TextSide {
+      // Preserve the application's automatic, readable-side placement.
+      TEXT_SIDE_UNSPECIFIED = 0;
+      // Linear: along `basis.offset_direction`. Angular: radially outward
+      // from the vertex.
+      TEXT_SIDE_POSITIVE = 1;
+      // Linear: against `basis.offset_direction`. Angular: radially inward
+      // toward the vertex.
+      TEXT_SIDE_NEGATIVE = 2;
+    }
+
     // The captured dimension plane.
     PlaneBasis basis = 1;
     // Signed offset h from the measured line to the dimension line, meters.
     // For ANGULAR dimensions this is the arc radius: 0 = auto radius (derived
     // client-side; all v1 records), nonzero = an explicit user-set radius.
     double offset = 2;
-    // Reserved label slide along the dimension line, meters. 0 until used.
-    // Applies to the whole dimension; for a multi-segment run see
-    // `text_slides`.
-    double text_slide = 3;
-    // Per-segment label slide along the dimension line, meters, index-aligned
-    // with the derived segments of a dimension string (segment i measures
-    // witness i to witness i+1 in station order). Empty means every label sits
-    // at its segment midpoint offset by `text_slide`; when non-empty it
-    // supersedes `text_slide` for the segments it covers, and any segment past
-    // its end falls back to `text_slide`.
-    //
-    // Reserved alongside `text_slide` and 0 until used. Crowded strings are the
-    // motivating case: a run of short segments cannot place every label at its
-    // own midpoint without collisions, and sliding is per-label by nature.
-    repeated double text_slides = 4;
+    // Legacy uniform label slide along the dimension line, meters.
+    // Deprecated: use `text_offsets` for new label placement. Retained to read
+    // existing records and preserve their positions.
+    double text_slide = 3 [deprecated = true];
+    // Legacy per-segment slides in station order. Entries override `text_slide`;
+    // missing entries fall back to it.
+    // Deprecated: use `text_offsets` for new label placement. Retained to read
+    // existing records and preserve their positions.
+    repeated double text_slides = 4 [deprecated = true];
+    // Legacy label side for every segment. Explicit sides use
+    // `DimensionStyle.text_offset` as the clearance magnitude, without moving
+    // the dimension line or witnesses. Unset (0) preserves automatic placement.
+    // Deprecated: use `text_offsets` for new label placement. Retained to read
+    // existing records and preserve their positions.
+    TextSide text_side = 5 [deprecated = true];
+    // Displacement from a label's natural resting point in its dimension plane,
+    // in model meters. X follows the live dimension axis and Y its perpendicular.
+    // For angular dimensions these are the label's tangent and radial axes.
+    message TextOffset {
+      // Displacement along the label axis, meters.
+      double x = 1;
+      // Displacement perpendicular to the label axis, meters.
+      double y = 2;
+    }
+    // Per-span displacements in station order. Missing entries mean zero.
+    // An angular dimension uses entry zero. Offsets are applied after legacy
+    // slide/side placement when reading existing records. New dimensions should
+    // leave the deprecated placement fields at their defaults.
+    repeated TextOffset text_offsets = 6;
+    // Whether a displaced label has a witness connector to its dimension.
+    // Unset preserves the enabled default for existing records.
+    optional bool label_witness_line = 7;
+    // Shape of the connector between the dimension and its label.
+    enum LabelWitnessLineType {
+      // Preserve the curved connector for existing records.
+      LABEL_WITNESS_LINE_TYPE_UNSPECIFIED = 0;
+      // A curved connector with at most a quarter turn.
+      LABEL_WITNESS_LINE_TYPE_CURVE = 1;
+      // A straight connector between its two attachment points.
+      LABEL_WITNESS_LINE_TYPE_LINE = 2;
+    }
+    // Unset uses the curved connector.
+    LabelWitnessLineType label_witness_line_type = 8;
   }
 
   // The definition geometry.
@@ -311,6 +537,8 @@ message Dimension {
     LinearGeometry linear = 1;
     // Angular dimension.
     AngularGeometry angular = 2;
+    // Radius or diameter of the companion's associated circular source.
+    CircularGeometry circular = 7;
   }
 
   // How the dimension line is placed.
@@ -320,6 +548,8 @@ message Dimension {
     // placement, which is what puts every derived segment on one line by
     // construction rather than by keeping separate placements agreeing.
     OwnPlacement own = 3;
+    // Source-relative placement for circular geometry only.
+    CircularPlacement circular_placement = 8;
     // 4 unallocated. Previously earmarked for a `shared` arm referencing a
     // separate chain record, on the assumption a run would be many
     // two-witness dimensions. `LinearGeometry.anchors` makes a run one
@@ -338,14 +568,99 @@ message Dimension {
   // last-writer-wins rather than merging.
   DimensionStyle style = 5;
 
+  // Per-witness origin displacements, valid only for linear dimensions, with
+  // at most one entry per witness. Entries align with `LinearGeometry.anchors`
+  // in insertion order, or `a`, `b` when that list is empty. Empty entries and
+  // omitted trailing entries leave origins at their resolved anchors.
+  // Circular dimensions must leave this list empty; nonempty entries are invalid.
+  repeated WitnessOriginOffset witness_origin_offsets = 6;
+
   // Field-number allocation (kind/placement oneofs and top-level fields share
   // this message's number space): 1-2 kind arms; 3-4 placement arms (4
-  // unallocated, see the oneof); 5 = style; future kind arms (radial) and other
-  // extensions take 6+.
+  // unallocated, see the oneof); 5 = style; 6 = witness_origin_offsets;
+  // 7 = circular geometry; 8 = circular placement; future extensions take 9+.
   //
   // A projected linear dimension does not take a kind arm of its own: aligned
   // and axis-projected differ only in which direction is measured, which is
   // `LinearGeometry.direction`. One kind, one resolver, one set of parts.
+}
+
+// One associated source for source-based dimension kinds. It shares an entity
+// with Dimension; together they form one annotation record. Writers must create
+// and remove the pair atomically and keep its geometry and placement consistent.
+//
+// If the owner or compatible circular geometry is unavailable, retain the source
+// identity and authored placement and draw no annotation. A supported complete
+// pair may still be edited or atomically deleted; unavailable geometry does not
+// authorize automatic cleanup.
+//
+// Incomplete, mismatched, or unsupported pairs must not be drawn, rewritten, or
+// deleted by a reader that cannot interpret them. An operation that cannot preserve
+// such a pair, including export, must fail rather than silently omit it.
+message DimensionSource {
+  option (motif.extension.v1.message).component = 240;
+
+  // Minimum version needed to interpret and rewrite BOTH components. Version 1
+  // is the initial circular contract. Increase this whenever a change to either
+  // component adds authored data or semantics an older writer cannot preserve.
+  // Writers must explicitly set 1 or higher. Unlike contracts that treat unset
+  // (0) as the initial version, zero is intentionally invalid for this pair.
+  uint32 min_reader_version = 1 [(buf.validate.field).uint32.gte = 1];
+  // The source owner in this model. Instance-backed sources name the instance,
+  // never its materialized asset. All selectors use this single reference.
+  // An own_curve annotation source (DrawingContent) and its Dimension must
+  // belong to the same owning View through their Member chains.
+  motif.extension.v1.EntityReference owner = 2 [(buf.validate.field).required = true];
+
+  message PublishedDatum {
+    // Durable owner-local ReferenceGeometry reference id. A circular consumer needs
+    // a cylindrical datum and a compatible circular baseline on the same owner.
+    // Version 1 uses the built-in wall reference contract: 4 identifies the left
+    // face and 5 the right face. IDs remain owner-local; other asset definitions
+    // must not be assumed to share these meanings. The selected entry must be
+    // cylindrical and coaxial with the owner's circular baseline. Other identities
+    // require a reader version that declares their circular-source semantics.
+    uint32 reference_id = 1 [(buf.validate.field).uint32.gt = 0];
+  }
+
+  oneof selector {
+    option (buf.validate.oneof).required = true;
+    // The owner's Curve2. Its stable carrier uses the owner's CoordinateSystem3
+    // when present; otherwise it uses the owning sketch's workplane or level frame.
+    // The owner's frame takes precedence, independently of the circle's fitted LCS.
+    google.protobuf.Empty own_curve = 3;
+    // The owner's circular wall baseline. The baseline's resolved drawing-plane
+    // U/V axes carry placement, independently of its circle's fitted LCS.
+    google.protobuf.Empty wall_baseline = 4;
+    // A published cylindrical wall face. It uses the same owner's circular
+    // baseline carrier and signed sweep. The published cylinder supplies the face's
+    // current axis/radius directly, without deriving it from wall thickness.
+    PublishedDatum published_datum = 5;
+  }
+}
+
+// The shape of the leader connecting a moved label to its dimension line.
+// Showing the leader is a property of the placed dimension.
+enum DimensionStyleLeaderType {
+  DIMENSION_STYLE_LEADER_TYPE_UNSPECIFIED = 0;
+  DIMENSION_STYLE_LEADER_TYPE_STRAIGHT = 1;
+  DIMENSION_STYLE_LEADER_TYPE_SHOULDER = 2;
+}
+
+// How a dimension style selects the units used in its label.
+enum DimensionStyleUnitPolicy {
+  // The style supplies no unit policy.
+  DIMENSION_STYLE_UNIT_POLICY_UNSPECIFIED = 0;
+  // Use the containing model's units and precision for each measurement
+  // unless a higher style layer supplies that measurement's unit group. A
+  // group must have a supported unit and notation to apply. USE_MODEL takes
+  // precedence over groups on the same or lower layers. Resolve length and
+  // angle independently.
+  DIMENSION_STYLE_UNIT_POLICY_USE_MODEL = 1;
+  // Use the style's imperial unit settings.
+  DIMENSION_STYLE_UNIT_POLICY_IMPERIAL = 2;
+  // Use the style's metric unit settings.
+  DIMENSION_STYLE_UNIT_POLICY_METRIC = 3;
 }
 
 // A dimension's look: label text, the linework, the sizes that position the
@@ -359,16 +674,34 @@ message Dimension {
 // Sizes are millimeters measured on the printed page, so a dimension holds its
 // printed size across view scales.
 //
-// The text and line properties are grouped rather than flattened because the
-// intended end state is a composed style, where each group is either given
-// inline (as here) or referenced as a shared style asset. Grouping now is what
-// makes that additive later: a single field can be moved into a `oneof`
-// alongside a reference without breaking the wire format, as long as only one
-// arm is ever set. A reference to a whole dimension style is field 10, and
-// arrives as a plain field with documented precedence for the same reason.
+// Authored values remain on the dimension when a style is assigned. Shared
+// style relationships are stored separately in DimensionStyleSource.
 message DimensionStyle {
   // Label text style.
   message Text {
+    // Sparse overrides of the base font's individual attributes. If a base
+    // font is supplied, it provides the family, weight and slant. Present
+    // overrides replace just their own attribute. An omitted font_weight and
+    // bold preserve the base font's exact weight. Without a base font, omitted
+    // attributes inherit the dimension defaults. Linked styles still govern
+    // the properties they supply.
+    optional string font_family = 5;
+    // If font_weight is unset, false selects regular (400) and true selects
+    // bold (700). When font_weight is set, writers also set bold to true at
+    // 600 or more and false otherwise for older readers.
+    optional bool bold = 6;
+    optional bool italic = 7;
+    // Horizontal alignment. UNSPECIFIED inherits the label default.
+    Justify justify = 8;
+    // Font weight on the CSS / OS/2 usWeightClass scale from 1 to 1000.
+    // A linked style's weight, from its font_weight or bold, takes precedence
+    // over either local field. Within the local style, font_weight takes
+    // precedence over bold.
+    optional uint32 font_weight = 9 [(buf.validate.field).uint32 = {
+      gte: 1
+      lte: 1000
+    }];
+
     // Text color.
     motif.data.style.v1.Color color = 1;
     // Em size, millimeters on paper — the ordinary meaning of a "12 pt" text
@@ -388,15 +721,20 @@ message DimensionStyle {
     // Stroke weight. A pen size of 0 means the renderer draws a
     // screen-constant hairline.
     motif.data.style.v1.LineStyle weight = 2;
-    // 3 reserved: dash pattern, once the renderer honors one on this stroke.
+    // Stroke opacity from transparent to opaque. Unset inherits the default.
+    optional float opacity = 4 [(buf.validate.field).float = {
+      gte: 0
+      lte: 1
+      finite: true
+    }];
   }
 
   // Label text.
   Text text = 1;
   // Linework.
   Line line = 2;
-  // 3 reserved: terminator style (tick vs arrow, and its size), grouped like
-  // Text and Line so that it too can gain a shared-style reference.
+  // Locally authored terminator shape, size, angle and pen.
+  ArrowheadStyleAsset arrowhead = 3;
 
   // Gap between the dimension line and the label.
   optional float text_offset = 4;
@@ -417,9 +755,11 @@ message DimensionStyle {
   // Unset inherits the model's unit settings.
   motif.data.model.v1.AngleUnitGroup angle_units = 9;
 
-  // 10 reserved: a reference to a shared dimension style asset. When it
-  // arrives it takes precedence over every field above, per the composed-style
-  // model where referencing a dimension style takes the whole style from it.
+  // The local leader shape. Showing the leader remains a placement choice.
+  DimensionStyleLeaderType leader_type = 11;
+  // The local unit policy. See DimensionStyleUnitPolicy for precedence with
+  // unit groups from a linked style.
+  DimensionStyleUnitPolicy unit_policy = 12;
 }
 
 // Rich-text content + styling for a text annotation. Box geometry stays in
@@ -504,4 +844,114 @@ enum ListKind {
   // between two items ends the list — a NONE paragraph between two NUMBERED
   // paragraphs starts a second list at 1.
   LIST_KIND_SPACER = 6;
+}
+
+// A named, reusable set of text properties: a text style asset. Lives on an
+// asset entity (core.v1.Asset + a name) in any library a model can reach.
+//
+// Every field is optional; an unset field leaves that property to whatever
+// applies beneath this style (ultimately the application default), so a style
+// may specify any subset of properties.
+message TextStyleAsset {
+  option (motif.extension.v1.message).component = 189;
+
+  // Font family id (see style.v1.Font.family), e.g. "Roboto" or "Inter".
+  optional string font_family = 1;
+  // Bold weight. When font_weight is set, bold mirrors it (true for a weight
+  // of 600 or more), so readers that predate font_weight still draw regular
+  // or bold.
+  optional bool bold = 2;
+  // Italic slant.
+  optional bool italic = 3;
+  // Printed (paper) glyph height in millimeters, held constant across drawing
+  // scales. Where the host has no drawing scale it is read as a model height.
+  optional float printed_height_mm = 4 [(buf.validate.field).float = {gt: 0}];
+  // Text color: set directly, or taken from a color style asset. Neither set
+  // leaves the color unset.
+  oneof color_source {
+    // A color set directly on this style.
+    motif.data.style.v1.Color color = 5;
+    // A color style asset (style.v1.ColorStyleAsset) whose color this style
+    // uses.
+    motif.data.style.v1.StyleAssetReference color_style = 8;
+  }
+  // Horizontal alignment; UNSPECIFIED leaves it unset.
+  Justify justify = 6;
+
+  // Font weight on the CSS / OS/2 usWeightClass scale: 400 regular, 500
+  // medium, 600 semibold, 700 bold. Takes precedence over bold when set.
+  optional uint32 font_weight = 9 [(buf.validate.field).uint32 = {
+    gte: 1
+    lte: 1000
+  }];
+
+  // Formerly list_kind: lists belong to the text, not its style.
+  reserved 7;
+  reserved "list_kind";
+}
+
+// The shape of a text annotation's leaders.
+enum TextAnnotationLeaderType {
+  TEXT_ANNOTATION_LEADER_TYPE_UNSPECIFIED = 0;
+  // A short horizontal segment off the box, then a segment to the point.
+  TEXT_ANNOTATION_LEADER_TYPE_SHOULDER = 1;
+}
+
+// A named, reusable look for a whole text annotation: a text annotation style
+// asset. Lives on an asset entity (core.v1.Asset + a name) in any library a
+// model can reach. It sets the leader type, padding and box visibility, and
+// takes its text, shape, arrowhead and leader line from a style asset of each
+// kind, or from those properties set on this style itself.
+//
+// Every field is optional; an unset field leaves that property to whatever
+// applies beneath this style (ultimately the application default).
+message TextAnnotationStyleAsset {
+  option (motif.extension.v1.message).component = 226;
+
+  // The leaders' shape. UNSPECIFIED leaves it unset.
+  TextAnnotationLeaderType leader_type = 1;
+  // Whether the shape style's fill is drawn. Hiding it leaves the shape's
+  // boundary where it is.
+  optional bool show_shape_fill = 2;
+  // Whether the shape style's border is drawn. Hiding it leaves the shape's
+  // boundary where it is, and the leaders keep the border's line style unless
+  // the leader line is set.
+  optional bool show_shape_border = 3;
+  // The gap between the text and the shape's boundary on every side, in
+  // millimetres on paper, held constant across view scales.
+  optional float padding_mm = 4 [(buf.validate.field).float.gte = 0];
+  // The text: a text style asset (TextStyleAsset or TextStyleAssetV2), or text
+  // properties set on this style itself. Neither set leaves the text unset.
+  oneof text {
+    motif.data.style.v1.StyleAssetReference text_style = 5;
+    TextStyleAsset text_properties = 6;
+  }
+  // The box's fill and border: a shape style asset (style.v1.ShapeStyleAsset
+  // or style.v1.ShapeStyleAssetV2), or shape properties set on this style itself.
+  // Neither set leaves the shape unset. The leaders draw with its border
+  // unless the leader line is set.
+  oneof shape {
+    motif.data.style.v1.StyleAssetReference shape_style = 7;
+    motif.data.style.v1.ShapeStyleAsset shape_properties = 8;
+  }
+  // The leaders' heads: an arrowhead style asset (ArrowheadStyleAsset), or
+  // arrowhead properties set on this style itself. Neither set leaves the
+  // arrowhead unset.
+  oneof arrowhead {
+    motif.data.style.v1.StyleAssetReference arrowhead_style = 9;
+    ArrowheadStyleAsset arrowhead_properties = 10;
+  }
+  // The leaders' line: a line style asset (style.v1.LineStyleAsset or
+  // style.v1.LineStyleAssetV2), or line properties set on this style itself.
+  // Neither set, the leaders draw with the shape's border.
+  oneof leader_line {
+    motif.data.style.v1.StyleAssetReference leader_line_style = 11;
+    motif.data.style.v1.LineStyleAsset leader_line_properties = 12;
+  }
+  // The distance between tab stops, in millimetres on paper, held constant
+  // across view scales.
+  optional float tab_size_mm = 13 [(buf.validate.field).float = {
+    gt: 0
+    finite: true
+  }];
 }
