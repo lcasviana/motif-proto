@@ -1,0 +1,39 @@
+syntax = "proto3";
+
+// Auxiliary component types: data derived from a model that can be regenerated
+// at any time, so it is attached outside of history at an existing model
+// version rather than committed in a changeset. Every type in this package is
+// marked `auxiliary`.
+package motif.data.auxiliary.v1;
+
+import "buf/validate/validate.proto";
+import "google/protobuf/timestamp.proto";
+import "motif/extension/v1/options.proto";
+import "motif/extension/v1/reference.proto";
+
+// A thumbnail representation for a model that was generated automatically
+// from the model's contents rather than chosen by a user.
+//
+// A user-set `motif.data.core.v1.ThumbnailRepresentation` on the same entity
+// takes precedence over it.
+message GeneratedThumbnailRepresentation {
+  option (motif.extension.v1.message) = {
+    component: 273
+    auxiliary: {}
+  };
+
+  // Identifier used to fetch the thumbnail. Required.
+  motif.extension.v1.RepresentationReference id = 1 [(buf.validate.field).required = true];
+
+  // The time the thumbnail was generated. This can be used to determine if
+  // thumbnail generation should be run again.
+  google.protobuf.Timestamp generated_at = 2 [(buf.validate.field).required = true];
+
+  // The model ID reflected in the thumbnail. This can be used to determine if
+  // thumbnail generation should be run again.
+  bytes model_id = 3 [(buf.validate.field).bytes.len = 16];
+
+  // The model version reflected in the thumbnail. This can be used to
+  // determine if thumbnail generation should be run again.
+  int32 model_version = 4 [(buf.validate.field).required = true];
+}
