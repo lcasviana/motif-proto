@@ -259,7 +259,7 @@ message ThumbnailRepresentation {
 // `ThumbnailRepresentation` on the same entity takes precedence over it.
 message GeneratedThumbnailRepresentation {
   option (motif.extension.v1.message) = {
-    component: 270
+    component: 273
     auxiliary: {}
   };
 
