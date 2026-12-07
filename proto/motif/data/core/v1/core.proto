@@ -249,23 +249,34 @@ message ThumbnailRepresentation {
 
   // Identifier used to fetch the thumbnail. Required.
   motif.extension.v1.RepresentationReference id = 1 [(buf.validate.field).required = true];
+}
 
-  // Metadata for a thumbnail that was automatically generated. If present,
-  // the thumbnail was generated automatically. If a user manually sets the thumbnail,
-  // this field will not be present/will be removed.
-  GeneratedThumbnail generated = 2;
+// A thumbnail representation for a model that was generated automatically
+// from the model's contents rather than chosen by a user.
+//
+// This is auxiliary data: it is derived from the model and can be regenerated
+// at any time, so it is attached outside of history. A user-set
+// `ThumbnailRepresentation` on the same entity takes precedence over it.
+message GeneratedThumbnailRepresentation {
+  option (motif.extension.v1.message) = {
+    component: 270
+    auxiliary: {}
+  };
 
-  message GeneratedThumbnail {
-    // The time the thumbnail was generated. This can be used to
-    // determine if thumbnail generation should be run again.
-    google.protobuf.Timestamp generated_at = 1 [(buf.validate.field).required = true];
-    // The model ID reflected in the thumbnail. This can be used to
-    // determine if thumbnail generation should be run again.
-    bytes model_id = 2 [(buf.validate.field).bytes.len = 16];
-    // The model version reflected in the thumbnail. This can be used to
-    // determine if thumbnail generation should be run again.
-    int32 model_version = 3 [(buf.validate.field).required = true];
-  }
+  // Identifier used to fetch the thumbnail. Required.
+  motif.extension.v1.RepresentationReference id = 1 [(buf.validate.field).required = true];
+
+  // The time the thumbnail was generated. This can be used to determine if
+  // thumbnail generation should be run again.
+  google.protobuf.Timestamp generated_at = 2 [(buf.validate.field).required = true];
+
+  // The model ID reflected in the thumbnail. This can be used to determine if
+  // thumbnail generation should be run again.
+  bytes model_id = 3 [(buf.validate.field).bytes.len = 16];
+
+  // The model version reflected in the thumbnail. This can be used to
+  // determine if thumbnail generation should be run again.
+  int32 model_version = 4 [(buf.validate.field).required = true];
 }
 
 // How a type's values relate to the entity it is bound to.
